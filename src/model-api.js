@@ -25,6 +25,7 @@ function historyFaces(list) {
   return shapes;
 }
 function booleanPart(aValue, bValue, ad, operation) {
+  if (typeof ad !== 'string') throw new Error('İşlem adı metin olmalı.');
   const a = requireParca(aValue, 'ilk girdi');
   const b = requireParca(bValue, 'ikinci girdi');
   if (!ocKernel) throw new Error('OpenCascade parça geçmişi başlatılmadı.');
@@ -105,6 +106,7 @@ function hataMetni(error) {
 
 export class Parca {
   constructor(ad, sekil, options = {}) {
+    if (typeof ad !== 'string') throw new Error('Parça adı metin olmalı; Parca nesnesi ad olarak verilemez.');
     this.ad = ad;
     if (sekil instanceof Parca) {
       this.sekil = sekil.sekil;
@@ -175,7 +177,23 @@ export function kutu({ ad = 'govde', genislik = 80, derinlik = 50, yukseklik = 2
 export function silindir({ ad = 'silindir', cap = 30, yukseklik = 20 } = {}) {
   return new Parca(ad, r.makeCylinder(pozitif(cap, 'cap') / 2, pozitif(yukseklik, 'yukseklik')));
 }
-export function birlestir(a, b, ad = a.ad) { return booleanPart(a, b, ad, 'union'); }
+export function birlestir(...girdiler) {
+  const ad = typeof girdiler.at(-1) === 'string' ? girdiler.pop() : girdiler[0]?.ad;
+  if (girdiler.length < 2) throw new Error('birlestir en az iki Parca ister; son girdi isteğe bağlı metin adıdır.');
+  girdiler.forEach((parca, index) => requireParca(parca, `birlestir girdisi ${index + 1}`));
+  // Dengeli ağaç: çok parçalı modellerde her adımda büyüyen gövdeyi tekrar işlemeyelim.
+  let katman = girdiler;
+  while (katman.length > 1) {
+    const sonraki = [];
+    for (let i = 0; i < katman.length; i += 2) {
+      sonraki.push(i + 1 < katman.length
+        ? booleanPart(katman[i], katman[i + 1], ad, 'union')
+        : katman[i]);
+    }
+    katman = sonraki;
+  }
+  return katman[0];
+}
 export function cikar(a, b, ad = a.ad) { return booleanPart(a, b, ad, 'cut'); }
 export function daireselLoft({ ad = 'loft', kesitler = [], duz = false } = {}) {
   if (!Array.isArray(kesitler) || kesitler.length < 2) throw new Error('Dairesel loft en az iki kesit ister.');

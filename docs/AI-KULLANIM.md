@@ -26,7 +26,7 @@ return model;
 
 - `kutu({ad, genislik, derinlik, yukseklik})`: varsayılan 80×50×25.
 - `silindir({ad, cap, yukseklik})`: varsayılan çap 30, yükseklik 20.
-- `birlestir(a, b, ad)` / `cikar(a, b, ad)`: Replicad BRep Boolean.
+- `birlestir(a, b, ad)` veya `birlestir(...parcalar)`: iki veya daha çok CAD parçasını dengeli ağaçla birleştirir; son girdi isteğe bağlı metin adıdır. `cikar(a, b, ad)` iki parçayla çalışır. Parça/işlem adı metin olmalıdır.
 - `parca.yuvarlat(yaricap, yon='Z')`: belirtilen yöne paralel kenarlar.
 - `parca.icini_bosalt(duvar=3)`: üst yüz açılır, duvar içe doğru kalınlaşır.
 - `parca.tasi(x=0, y=0, z=0)`: mm öteleme.
