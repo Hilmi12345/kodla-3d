@@ -25,6 +25,8 @@
     "verify:glb": "node scripts/verify-isolated.mjs --glb scripts/verify-glb-file.mjs",
     "verify:project": "node scripts/verify-isolated.mjs scripts/verify-project-manifest.mjs",
     "verify:parts": "node scripts/verify-isolated.mjs scripts/verify-part-tree.mjs",
+    "verify:colors": "node scripts/verify-isolated.mjs scripts/verify-color-3mf.mjs",
+    "verify:advanced": "node scripts/verify-isolated.mjs scripts/verify-advanced-cad.mjs",
     "verify:cad-provenance": "node scripts/verify-isolated.mjs scripts/verify-cad-provenance.mjs",
     "verify:at-part-provenance": "node scripts/verify-isolated.mjs scripts/verify-at-part-provenance.mjs",
     "verify:mesh-report": "node scripts/verify-isolated.mjs scripts/verify-mesh-report.mjs",
@@ -34,6 +36,7 @@
     "build:horse-v2": "node scripts/create-at-kafasi-v2.mjs",
     "verify:fixtures": "node scripts/verify-isolated.mjs --self-server scripts/verify-ai-fixtures.mjs",
     "benchmark:cache": "node scripts/benchmark-cache.mjs",
+    "benchmark:advanced": "node scripts/verify-isolated.mjs scripts/benchmark-advanced.mjs",
     "kodla3d": "node scripts/kodla3d.mjs",
     "verify:reference-docs": "node scripts/verify-isolated.mjs scripts/verify-reference-docs.mjs",
     "verify:pdf-reference": "node scripts/verify-isolated.mjs scripts/verify-pdf-reference.mjs"
@@ -46,7 +49,8 @@
     "pngjs": "7.0.0",
     "replicad": "1.1.0",
     "replicad-opencascadejs": "1.1.0",
-    "three": "0.180.0"
+    "three": "0.180.0",
+    "three-mesh-bvh": "0.9.18"
   },
   "devDependencies": {
     "vite": "^7.1.7"

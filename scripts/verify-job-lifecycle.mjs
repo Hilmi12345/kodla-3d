@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const port = 18769 + Math.floor(Math.random() * 1000);
 const runs = await mkdtemp(path.join(os.tmpdir(), 'kodla3d-job-life-'));
-const server = spawn(process.execPath, ['server.mjs'], { cwd:root, env:{ ...process.env, KODLA3D_PORT:String(port), KODLA3D_RUNS_DIR:runs, KODLA3D_WORKER_TIMEOUT_MS:'3500' }, stdio:['ignore','pipe','pipe'], windowsHide:true });
+const server = spawn(process.execPath, ['server.mjs'], { cwd:root, env:{ ...process.env, KODLA3D_PORT:String(port), KODLA3D_RUNS_DIR:runs, KODLA3D_WORKER_TIMEOUT_MS:'15000' }, stdio:['ignore','pipe','pipe'], windowsHide:true });
 let serverOutput = '';
 server.stdout.on('data', chunk => { serverOutput += chunk.toString(); });
 server.stderr.on('data', chunk => { serverOutput += chunk.toString(); });
@@ -107,9 +107,17 @@ try {
   assert.equal(qualityResult.cache.hit,true,'The SDF quality field does not change CAD geometry or its fixed meshing tolerances.');
 
   const timeoutId = crypto.randomUUID();
-  const timedBuild = await fetch(`${base}/api/build`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ jobId:timeoutId, mode:'cad', quality:'normal', code:'while (true) {}' }) });
+  const timedRequest = { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ jobId:timeoutId, mode:'cad', quality:'normal', timeBudgetMs:1000, code:'while (true) {}' }) };
+  const timedBuild = await fetch(`${base}/api/build`, timedRequest);
   assert.equal(timedBuild.status,408);
   assert.equal((await (await fetch(`${base}/api/jobs/${timeoutId}`)).json()).status,'timed-out');
+  const missesAfterTimeout = (await (await fetch(`${base}/api/cache/stats`)).json()).misses;
+  const replay = await fetch(`${base}/api/build`, timedRequest);
+  assert.equal(replay.status,408);
+  assert.deepEqual(await replay.json(), await timedBuild.json());
+  assert.equal((await (await fetch(`${base}/api/cache/stats`)).json()).misses, missesAfterTimeout);
+  const conflict = await fetch(`${base}/api/build`, { ...timedRequest, body:JSON.stringify({ jobId:timeoutId, mode:'cad', code:'return kutu();' }) });
+  assert.equal(conflict.status,409);
   const timeoutRecoveryCode = `const model = kutu({ ad: 'job-after-timeout', genislik: 31, derinlik: 20, yukseklik: 10 });\nreturn model;`;
   const recoveredAgain = await fetch(`${base}/api/build`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ jobId:crypto.randomUUID(), mode:'cad', quality:'normal', code:timeoutRecoveryCode }) });
   assert.equal(recoveredAgain.status,200);
@@ -123,6 +131,18 @@ try {
   const recoveredAfterCrash = await fetch(`${base}/api/build`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ jobId:crypto.randomUUID(), mode:'cad', quality:'normal', code:crashRecoveryCode }) });
   assert.equal(recoveredAfterCrash.status,200);
   assert.equal((await recoveredAfterCrash.json()).job.status,'completed');
+
+  const previewRequest = await fetch(`${base}/api/build`, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ code, mode:'cad', outputMode:'preview' })
+  });
+  const previewResult = await previewRequest.json();
+  assert.equal(previewRequest.status,200,JSON.stringify(previewResult));
+  assert.equal(previewResult.outputMode,'preview');
+  assert.equal(previewResult.cache.hit,false);
+  assert.ok(previewResult.files.preview);
+  assert.equal(previewResult.files.stl,undefined);
+  assert.equal(previewResult.files.step,undefined);
   const cliOut=path.join(runs,'cli-output');
   const cliResult=JSON.parse((await runCli(['build','--file',path.join(root,'models','kutu.js'),'--out',cliOut])).stdout);
   assert.equal(cliResult.ok,true);

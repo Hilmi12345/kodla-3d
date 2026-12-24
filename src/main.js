@@ -232,6 +232,8 @@ frame();
 function updateModeControls() {
   quality.disabled = mode.value !== 'organic';
   cadMeshQuality.disabled = mode.value !== 'cad';
+  quality.hidden = quality.disabled;
+  cadMeshQuality.hidden = cadMeshQuality.disabled;
   try {
     localStorage.setItem('kodla3d:mode', mode.value);
     localStorage.setItem('kodla3d:quality', quality.value);
@@ -300,16 +302,22 @@ function updateEditor() {
   if ($('preview-state').hidden === false) $('preview-state').textContent = lastBuildFailed ? `Önceki sonuç${errorLine ? ` · hata satır ${errorLine}` : ''} · indirme kapalı` : 'Önceki sonuç · kod değişti · indirme kapalı';
   document.querySelectorAll('[data-format]').forEach(b => {
     const format = b.dataset.format;
-    const available = format === 'glb' ? builtGeometryType === 'organic' : Boolean(files?.[format]);
+    const available = Boolean(files?.[format]) || (format === 'glb' && builtGeometryType === 'organic');
     b.disabled = !currentResult || !available || building;
+    if (format === '3mf') b.hidden = !available;
     if (format === 'step') b.title = mode.value === 'organic' ? 'Organik üçgen mesh kaynağından parametrik STEP üretilemez.' : '';
   });
+  const partDownload = $('part-stl-download');
+  if (partDownload) partDownload.disabled = !currentResult || building;
+  $('analyze-print').disabled = !currentResult || !files?.stl || building;
+  $('run-preview').disabled = mode.value !== 'cad' || building || previewOnly;
   try { localStorage.setItem('kodla3d:source:js', code.value); } catch {}
   try { if (activeExample) localStorage.setItem('kodla3d:example', activeExample); } catch {}
   updateProjectState();
 }
 function renderMeshReport(report) {
   const panel = $('mesh-report');
+  $('analyze-print-result').textContent = '';
   if (!report) { panel.hidden = true; return; }
   const topology = report.topology;
   const parts = [`${report.triangles.toLocaleString('tr-TR')} üçgen`];
@@ -322,6 +330,27 @@ function renderMeshReport(report) {
   $('mesh-report-detail').textContent = JSON.stringify(report, null, 2);
   panel.hidden = false;
 }
+
+$('analyze-print').addEventListener('click', async () => {
+  const output = $('analyze-print-result');
+  const stlFile = files?.stl;
+  const runId = stlFile?.match(/\/api\/files\/([a-f0-9]{32})\/model\.stl$/)?.[1];
+  if (!runId || $('analyze-print').disabled) return;
+  output.textContent = 'Geometri inceleniyor…';
+  try {
+    const response = await fetch('/api/analyze', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runId })
+    });
+    const result = await response.json();
+    if (files?.stl !== stlFile || $('analyze-print').disabled) return;
+    if (!response.ok) throw new Error(result.error);
+    const fit = result.fitsCurrentOrientation ? 'AD5X hacmine sığıyor' : 'Mevcut yönde AD5X hacmini aşıyor';
+    const orientation = result.suggestedOrientation ? ` · Önerilen üst yön ${result.suggestedOrientation}` : ' · Eksen hizalı bir yerleşim bulunamadı';
+    const thickness = result.sampledThickness.minimumObservedMm;
+    const collision = result.selfIntersection.status === 'intersections-detected' ? ' · Olası yüzey kesişimi veya teması bulundu' : '';
+    output.textContent = fit + orientation + (thickness === null ? '' : ` · Örneklenen en küçük kalınlık ${thickness.toFixed(2)} mm`) + collision;
+  } catch (error) { if (files?.stl === stlFile) output.textContent = `Baskı analizi başarısız. ${error.message}`; }
+});
 function renderParameterControls(schema, values = {}) {
   parameterSchema = schema?.schemaVersion === 1 && Array.isArray(schema.parameters) ? schema : null;
   activeParameters = {};
@@ -464,6 +493,7 @@ function createCADPreview(result, buffer) {
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   const ownerSets = new Map(), triangleSources = Array(meta.indices / 3).fill(null);
+  const colorsByPart = new Map((result.parts || []).filter(part => part.color).map(part => [part.id, part.color]));
   for (let i = 0; i < groups.length; i += 3) {
     const start = groups[i], count = groups[i + 1], faceId = String(groups[i + 2]);
     const owners = [...new Set(result.faceSources?.[faceId] || [])].sort();
@@ -474,10 +504,16 @@ function createCADPreview(result, buffer) {
     for (let triangle = start / 3; triangle < (start + count) / 3; triangle++) triangleSources[triangle] = owners;
   }
   const palette = [0xb7c997, 0xc5a88b, 0xa8bac4, 0xc5bccb, 0xd3bc83, 0xa7c2ad, 0xd2a19b, 0x9eb8c9];
-  const materials = [...ownerSets.values()].map((owners, index) => normalMode
-    ? new THREE.MeshNormalMaterial({ wireframe: wire, clippingPlanes: sectionEnabled ? [sectionPlane] : [] })
-    : new THREE.MeshStandardMaterial({ color: palette[index % palette.length], roughness: .43, metalness: .08, wireframe: wire, clippingPlanes: sectionEnabled ? [sectionPlane] : [] }));
-  materials.forEach((material, index) => { material.userData.partOwnerIds = [...ownerSets.values()][index]; material.userData.baseColor = palette[index % palette.length]; });
+  const materials = [...ownerSets.values()].map((owners, index) => {
+    const authoredColor = colorsByPart.get(owners[0]);
+    const baseColor = authoredColor ?? palette[index % palette.length];
+    const settings = { wireframe: wire, clippingPlanes: sectionEnabled ? [sectionPlane] : [] };
+    const material = normalMode
+      ? new THREE.MeshNormalMaterial(settings)
+      : new THREE.MeshStandardMaterial({ ...settings, color: baseColor, roughness: .43, metalness: .08 });
+    material.userData = { partOwnerIds: owners, baseColor, authoredColor };
+    return material;
+  });
   geometry.computeBoundingBox();
   return { geometry, materials, triangleSources };
 }
@@ -498,7 +534,10 @@ function updatePartVisuals() {
       ? owners.some(id => partDescendants.get(isolatedPartId)?.has(id))
       : owners.some(partIsVisible);
     const selectedIds = selectedPartId ? partDescendants.get(selectedPartId) : null;
-    material.color.set(selectedIds && owners.some(id => selectedIds.has(id)) ? 0xe0a464 : material.userData.baseColor);
+    if (material.userData.baseColor !== undefined) {
+      const highlight = !material.userData.authoredColor && selectedIds && owners.some(id => selectedIds.has(id));
+      material.color?.set(highlight ? 0xe0a464 : material.userData.baseColor);
+    }
   }
   $('part-tree').querySelectorAll('.part-visibility').forEach(button => {
     const visible = partVisibility.get(button.dataset.partId) !== false;
@@ -509,6 +548,7 @@ function updatePartVisuals() {
     button.textContent = active ? 'Birleşik' : 'İzole'; button.setAttribute('aria-pressed', String(active));
   });
 }
+let partDownloads = {};
 function showPartDetails(part) {
   if (!part) return;
   selectedPartId = part.id;
@@ -522,7 +562,9 @@ function showPartDetails(part) {
   title.textContent = part.name || part.id;
   info.appendChild(title);
   const rows = [
-    ['Tür', part.type || 'parça'], ['Kimlik', part.id],
+    ['Tür', part.type || 'parça'], ['Kimlik', part.id], ...(part.color ? [['Renk', part.color]] : []),
+    ...(part.material ? [['Malzeme', part.material]] : []),
+    ...(part.filament ? [['Filament', part.filament]] : []),
     ['Kaynak parça', part.sourceId || '—'], ['Grup', part.groupId || '—'],
     ['Durum', `${partVisibility.get(part.id) === false ? 'gizli' : 'görünür'} · ${part.locked ? 'kilitli' : 'kilitsiz'}`],
     ['Sınır kutusu', part.bounds ? `${part.bounds.min.map(v => v.toFixed(2)).join(', ')} → ${part.bounds.max.map(v => v.toFixed(2)).join(', ')} mm` : 'ölçülmedi']
@@ -555,9 +597,26 @@ function showPartDetails(part) {
     code.scrollTop = Math.max(0, (line - 2) * 24);
   });
   info.appendChild(source);
+  const file = Object.hasOwn(partDownloads, part.id) ? partDownloads[part.id] : null;
+  if (file) {
+    const button = document.createElement('button');
+    button.id = 'part-stl-download';
+    button.type = 'button';
+    button.textContent = 'Parça STL indir';
+    button.disabled = document.querySelector('[data-format="stl"]').disabled;
+    button.addEventListener('click', () => {
+      if (button.disabled) return;
+      const link = document.createElement('a');
+      link.href = file.url;
+      link.download = file.filename;
+      link.click();
+    });
+    info.appendChild(button);
+  }
   updatePartVisuals();
 }
-function renderParts(parts, faceSources = null) {
+function renderParts(parts, faceSources = null, downloads = {}) {
+  partDownloads = downloads;
   const panel = $('parts-panel');
   const tree = $('part-tree');
   tree.replaceChildren();
@@ -900,8 +959,17 @@ $('section-toggle').onclick = () => {
   updateSection();
 };
 $('section-position').addEventListener('input', updateSection);
+$('copy-diagnostic').addEventListener('click', async () => {
+  const state = $('copy-diagnostic-state');
+  try {
+    await navigator.clipboard.writeText($('error-detail').textContent);
+    state.textContent = ' Rapor kopyalandı.';
+  } catch {
+    state.textContent = ' Panoya erişilemedi. Rapor metnini seçip kopyalayabilirsin.';
+  }
+});
 document.querySelectorAll('[data-format]').forEach(b => b.onclick = () => {
-  if (b.dataset.format === 'glb') { exportOrganicGlb(b); return; }
+  if (b.dataset.format === 'glb' && !files?.glb) { exportOrganicGlb(b); return; }
   if (!files?.[b.dataset.format] || builtCode !== code.value) return;
   const a = document.createElement('a'); a.href = files[b.dataset.format]; a.download = `model.${b.dataset.format}`; a.click();
 });
@@ -928,13 +996,14 @@ async function exportOrganicGlb(button) {
   } finally { updateEditor(); }
 }
 
-async function build() {
+async function build(requestedOutput = 'full') {
   if (previewOnly) { $('status').textContent = 'Yalnız önizleme · geometri üretimi kapalı.'; return; }
   if (building) return;
   clearTimeout(parameterTimer);
   building = true;
   const source = code.value;
   const selectedMode = mode.value;
+  const outputMode = requestedOutput === 'preview' && selectedMode === 'cad' ? 'preview' : 'full';
   const selectedQuality = quality.value;
   const selectedCadMeshQuality = cadMeshQuality.value;
   const selectedExample = activeExample;
@@ -950,6 +1019,7 @@ async function build() {
   $('cancel-build').disabled = false;
   $('status').textContent = selectedMode === 'organic' ? 'Organik yüzey örnekleniyor…' : 'CAD geometri hesaplanıyor…';
   $('error-panel').hidden = true;
+  $('copy-diagnostic-state').textContent = '';
   renderMeshReport(null);
   updateEditor();
   try {
@@ -958,14 +1028,23 @@ async function build() {
         const stateResponse = await fetch(`/api/jobs/${activeJobId}`);
         if (!stateResponse.ok) return;
         const job = await stateResponse.json();
-        if (building && activeJobId === job.id && job.status === 'running') $('status').textContent = `${job.stage} · ${(job.elapsedMs / 1000).toFixed(1)} sn`;
+        if (building && activeJobId === job.id && job.status === 'running') {
+          const part = job.operation?.part?.name;
+          const stage = job.operation?.name ?? job.stage;
+          $('status').textContent = `${stage}${part ? ` · ${part}` : ''} · ${(job.elapsedMs / 1000).toFixed(1)} sn`;
+        }
       } catch {}
     }, 350);
     const referenceBrief=await collectReferenceBrief();
-    const response = await fetch('/api/build', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: activeJobId, code: source, mode: selectedMode, quality: selectedQuality, cadMeshQuality: selectedCadMeshQuality, example: parameterSchema ? selectedExample : undefined, parameters: parameterSchema ? selectedParameters : undefined, referans:referenceBrief }) });
+    const response = await fetch('/api/build', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: activeJobId, code: source, mode: selectedMode, outputMode, quality: selectedQuality, cadMeshQuality: selectedCadMeshQuality, example: parameterSchema ? selectedExample : undefined, parameters: parameterSchema ? selectedParameters : undefined, referans:referenceBrief, timeBudgetMs: $('long-build').checked ? 300000 : undefined }) });
     const result = await response.json();
     if (!response.ok || !result.ok) {
-      const error = new Error(result.error || 'Model üretilemedi.'); error.detail = result.detail; error.sourceLine = result.sourceLine; error.sourceColumn = result.sourceColumn; throw error;
+      const error = new Error(result.error || 'Model üretilemedi.');
+      error.detail = result.detail;
+      error.sourceLine = result.diagnostic?.source?.line ?? result.sourceLine;
+      error.sourceColumn = result.diagnostic?.source?.column ?? result.sourceColumn;
+      error.report = result;
+      throw error;
     }
     let geometry, material, triangleSources = [];
     if (result.geometryType === 'cad' && result.previewMesh && result.files.preview) {
@@ -1005,10 +1084,10 @@ async function build() {
     builtGeometryType = result.geometryType;
     builtParameters = selectedParameterKey;
     lastBuildFailed = false; errorLine = null; failedCode = null;
-    rememberSuccessfulVersion(result, { source, mode: selectedMode, quality: selectedQuality, cadMeshQuality: selectedCadMeshQuality, example: selectedExample, parameters: selectedParameters });
-    renderParts(result.parts || [], result.faceSources || null);
+    if (result.outputMode !== 'preview') rememberSuccessfulVersion(result, { source, mode: selectedMode, quality: selectedQuality, cadMeshQuality: selectedCadMeshQuality, example: selectedExample, parameters: selectedParameters });
+    renderParts(result.parts || [], result.faceSources || null, result.partFiles);
     $('engine').textContent = result.geometryType === 'organic' ? 'Manifold SDF hazır' : 'OpenCascade hazır';
-    $('status').textContent = `${result.name} · ${result.geometryType === 'organic' ? 'Organik mesh hazır' : 'Geçerli CAD katısı hazır'}`;
+    $('status').textContent = `${result.name} · ${result.outputMode === 'preview' ? 'Önizleme hazır' : result.geometryType === 'organic' ? 'Organik mesh hazır' : 'Geçerli CAD katısı hazır'}`;
     $('parameter-state').textContent = parameterSchema ? 'Üretilen çıktı bu parametre değerleriyle eşleşiyor.' : 'Şema parametresi yok.';
     const detail = result.geometryType === 'organic' ? `SDF ${result.quality.edgeLengthMm} mm · ${result.mesh.triangles.toLocaleString('tr-TR')} üçgen` : `Ağ ${result.quality.stlToleranceMm} mm / ${result.quality.angularTolerance} rad · ${result.faces} yüz`;
     const bodyCount = result.geometryType === 'organic' ? `${result.mesh.surfaceComponents} yüzey kabuğu` : `${result.solids} CAD katısı`;
@@ -1024,9 +1103,12 @@ async function build() {
     $('status').textContent = `${errorLine ? `Satır ${errorLine} · ` : ''}${error.message}`;
     $('metrics').textContent = mesh ? 'Önizlemede önceki başarılı model gösteriliyor; güncel kod üretilemedi.' : '';
     $('error-panel').hidden = false;
+    $('error-panel').open = true;
     renderMeshReport(null);
     const sourceContext = errorLine ? `Kaynak satırı ${errorLine}: ${code.value.split('\n')[errorLine - 1]?.trim() || '(boş satır)'}\n\n` : '';
-    $('error-detail').textContent = `${sourceContext}${error.detail || error.message}`;
+    $('error-detail').textContent = error.report?.diagnostic
+      ? JSON.stringify({ ...error.report.diagnostic, context: error.report.context, sourceText: errorLine ? code.value.split('\n')[errorLine - 1] : null }, null, 2)
+      : `${sourceContext}${error.detail || error.message}`;
     if (!mesh) $('empty').textContent = 'Model üretilemedi. Kodunu kontrol et.';
     $('capture-views').disabled = !mesh;
   } finally {
@@ -1041,6 +1123,7 @@ async function build() {
   }
 }
 $('run').onclick = build;
+$('run-preview').onclick = () => build('preview');
 $('cancel-build').onclick = async () => {
   if (!building || !activeJobId) return;
   $('cancel-build').disabled = true;
@@ -1061,7 +1144,7 @@ async function init() {
     if (!response.ok) throw new Error('Örnekler alınamadı.');
     samples = await response.json();
     $('project-open').disabled = false;
-      const titles = { kutu: 'Açık kutu · CAD', aparat: 'Bağlantı aparatı · CAD', 'at-kafasi': 'At kafası · referans', 'at-kafasi-v2': 'At kafası · CAD V2', 'organik-at-kafasi-v3': 'At kafası · organik V3', 'organik-at-kafasi-v4': 'At kafası · organik V4', 'organik-boyun': 'Boyun ve baş · SDF' };
+      const titles = { kutu: 'Açık kutu · CAD', aparat: 'Bağlantı aparatı · CAD', 'at-kafasi': 'At kafası · referans', 'at-kafasi-v2': 'At kafası · CAD V2', 'organik-at-kafasi-v3': 'At kafası · organik V3', 'organik-at-kafasi-v4': 'At kafası · organik V4', 'organik-boyun': 'Boyun ve baş · SDF', 'renkli-rozet': 'Üç renkli rozet · CAD', 'kafi-tower-v2-2-hizli': 'KAFI TOWER V2.2 · hızlı montaj' };
     samples.forEach(sample => { const option = document.createElement('option'); option.value = sample.name; option.textContent = titles[sample.name] || sample.name; $('examples').appendChild(option); });
     let saved, savedMode, savedQuality, savedCadMeshQuality, savedExample;
     try { saved = localStorage.getItem('kodla3d:source:js'); savedMode = localStorage.getItem('kodla3d:mode'); savedQuality = localStorage.getItem('kodla3d:quality'); savedCadMeshQuality = localStorage.getItem('kodla3d:cad-mesh-quality'); savedExample = localStorage.getItem('kodla3d:example'); } catch {}
@@ -1087,7 +1170,13 @@ async function init() {
       $('run').disabled = true;
       $('status').textContent = 'Yalnız önizleme · geometri üretimi kapalı.';
       $('empty').textContent = 'Proje ayarları önizleniyor; geometri üretimi kapalı.';
-    } else await build();
+    } else if (saved && code.value === saved && !samples.some(sample => sample.code === saved)) {
+      $('status').textContent = 'Kaydedilmiş model kodu hazır.';
+      $('empty').textContent = 'Geometriyi görmek için Hızlı önizle veya Modeli üret.';
+    } else {
+      const fast = new URL(location.href).searchParams.get('fast') === '1' || startupSample?.name === 'kafi-tower-v2-2-hizli';
+      await build(fast ? 'preview' : 'full');
+    }
   } catch (error) {
     $('engine').textContent = 'Motor bağlantısı yok';
     $('status').textContent = error.message;

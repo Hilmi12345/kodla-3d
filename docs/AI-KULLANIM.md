@@ -2,13 +2,15 @@
 
 HTTP JSON API rotaları, kararlı hata kodları ve CLI kullanımı: [`docs/HTTP-API.md`](./HTTP-API.md).
 
+Toplu Boolean, UV yüzey araçları, gelişmiş süpürme, montaj, yazı/logo ve baskı analizi için [İleri CAD modelleme sözleşmesi](./ILERI-CAD-API.md) bölümünü kullan. Build başarısızsa `diagnostic` ve `context` alanlarını, başarıda `geometryValidation`, `profile.operations`, `runId` ve `sourceHash` alanlarını oku. Kullanıcı arayüzünde **AI için hata raporunu kopyala** düğmesi aynı bilgileri JSON olarak verir.
+
 Parametreli at profilleri ayrı örneklerdir: `at-kafasi` V1'i, `at-kafasi-v2` ise V2 profil çalışmasını gösterir. Her örneğin şeması `/api/examples` yanıtında taşınır; kodu aynı örnek adı ve parametre nesnesiyle gönder.
 
 `organik-at-kafasi-v4`, V3'ten ayrı SDF örneğidir. `models/organik-at-kafasi-v4.js` içindeki XZ yan konturu bu klonda fotoğraf bulunmadığı için geçici elle çizilmiş tahmindir; Y kalınlık tablosu derinlik tahminidir. Fotoğraf gelince `parameters.referans.konturlar.yan` konturu ana gövdeye aktarılmalı ve `/api/compare` ile gerçek yan IoU ölçülmelidir. İnsan estetik onayı ayrı kapıdır.
 
 Varsayılan çalışma CAD'dir. Organik tasarım için üstteki mod menüsünden **Organik · SDF** seç. JavaScript kodunu `model.js` editörüne yaz, `return model;` ile döndür. Tüm koordinatlar ve ölçüler mm.
 
-Kod, güvenilen yerel kullanıcı kodu olarak gerçek Node JavaScript'te çalışır; bu bir güvenlik sandbox'ı değildir. Dosya/ağ/işletim sistemi erişimi, sonsuz döngü ve dış yan etki yazma. Sunucu tek iş çalıştırır ve 60 saniyede keser.
+Kod, güvenilen yerel kullanıcı kodu olarak gerçek Node JavaScript'te çalışır; bu bir güvenlik sandbox'ı değildir. Modelleme API'si dışındaki dosya/ağ/işletim sistemi işlemlerini ve sonsuz döngüyü kullanma. Varsayılan bütçe 60 saniye. Ölçülmüş karmaşık işler için `timeBudgetMs` 1000–300000 aralığında ayarlanabilir. Sunucu aynı anda bir üretim çalıştırır.
 
 ## CAD modu: Replicad / OpenCascade
 
@@ -41,6 +43,27 @@ return model;
 `delik_ac` koordinatları global XY merkezleridir; mevcut davranış yerel/parça koordinatı değildir. Yuvarlatma ve iç boşaltma, Replicad/OpenCascade işlemi başarısız olursa parça adı ve boyutla hata verir; başarısız CAD işlemi yaklaşık mesh'e düşürülmez.
 
 CAD çıktısı gerçek BRep katısından STL + STEP + `.js` kaynağıdır. STL sapması 0,08 mm; açısal tolerans 0,1 radyandır. Geometri kodu ve CAD mesh toleransları bu prototipte ayrı kullanıcı parametresi değildir.
+
+### Birden fazla renkle üretim
+
+Karmaşık bir tasarımda önce komponentleri ayrı tutan `montaj` ile şekil ve renkleri doğrula. CAD için **Hızlı önizle** veya `POST /api/build` gövdesinde `outputMode: "preview"` kullan. Bu mod gerçek CAD geometriyi ve döndürülebilir önizlemeyi üretir, baskı dosyaları için tam üretim gerekir. KAFI TOWER V2.2'nin hızlı montajı `kafi-tower-v2-2-hizli` örneğinde bulunur. Çakışan parçaların 3MF için renk bölgelerine ayrılması ayrı bir üretim adımıdır.
+
+Kullanıcı renkli model isterse CAD modunda her renk bölgesini kapalı bir katı olarak tasarla. Tüm kesme ve taşıma işlemlerinden sonra `renkliMontaj` sonucunu doğrudan döndür. En az iki farklı `#RRGGBB` değeri kullan. Birden çok parça aynı rengi paylaşabilir. Katıların yüzleri temas edebilir. Aynı hacmi kaplayan parçalar hata verir. Gömme bir parça için yuvayı önce `cikar` ile aç.
+
+```js
+const taban = silindir({ ad: 'Taban', cap: 38, yukseklik: 2 });
+const ust = silindir({ ad: 'Üst kat', cap: 30, yukseklik: 1.2 }).tasi(0, 0, 2);
+
+return renkliMontaj({
+  ad: 'Renkli rozet',
+  parcalar: [
+    { parca: taban, renk: '#203F66' },
+    { parca: ust, renk: '#F3B33D' }
+  ]
+});
+```
+
+Arayüzde üç renkli örnek `renkli-rozet` adıyla açılır. API'de renkleri `parts[].color` altında ve paket bağlantısını `files["3mf"]` alanında doğrula. **Renkli 3MF indir** her katıyı kendi rengi ve konumuyla paketler. STL birleştirilmiş geometriyi, STEP montajı ayrı katıları, GLB renkli sahneyi taşır. Flash Studio üç parçayı içe aldı; standart 3MF'deki gösterim renklerini filament yuvalarına otomatik eşlemedi. Dilimleyicide parçaların filament eşlemesini seç. Renkli üretim CAD modunda bulunur.
 
 ## Organik mod: Manifold SDF
 

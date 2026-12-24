@@ -8,11 +8,12 @@ Version: `0.1.0` local prototype. Base URL defaults to `http://127.0.0.1:8765`. 
 |---|---|---|
 | GET | `/api/health` | service readiness, engine/app/Node version, direct dependency manifest and local installation ID |
 | GET | `/api/examples` | examples `{name, mode, code, parameterSchema}` |
-| GET | `/api/jobs/{jobId}` | current job `{id,status,stage,elapsedMs,phasesMs}` |
+| GET | `/api/jobs/{jobId}` | current job `{id,status,stage,elapsedMs,phasesMs,operation}` |
 | DELETE | `/api/jobs/{jobId}` | request cancellation for a running worker |
 | GET | `/api/cache/stats` | process-local cache count, bytes, hits/misses and fingerprints |
 | POST | `/api/build` | synchronous JSON build result; the response can take until worker completion |
-| GET | `/api/files/{runId}/model.stl`, `.step`, `.js`, `/preview.bin`, `/views.png` | temporary binary/download output; only the reported files are available |
+| POST | `/api/analyze` | print-envelope, mesh and sampled wall analysis, optionally compared with a previous build |
+| GET | `/api/files/{runId}/model.stl`, `.step`, `.js`, `.3mf`, `.glb`, `/part-{n}.stl`, `/preview.bin`, `/views.png` | temporary downloads listed in `files` and `partFiles` |
 
 `/api/health` also returns `service`, `nodeVersion`, `rootId` (short hash of this local installation path) and the direct runtime dependency versions. The launcher uses `rootId` to avoid treating another Kodla 3D folder on the same port as this installation.
 
@@ -26,6 +27,7 @@ Version: `0.1.0` local prototype. Base URL defaults to `http://127.0.0.1:8765`. 
   "mode": "cad",
   "quality": "normal",
   "cadMeshQuality": "normal",
+  "timeBudgetMs": 60000,
   "example": "at-kafasi",
   "parameters": {"kulakUzunlugu": 39},
   "code": "const model = kutu({ad:'govde',genislik:30,derinlik:20,yukseklik:10});\nreturn model;"
@@ -36,9 +38,23 @@ Version: `0.1.0` local prototype. Base URL defaults to `http://127.0.0.1:8765`. 
 
 Successful responses include `schemaVersion`, `geometryType`, `unit`, `bbox`, `size`, `volume`, `parts`, `meshReport`, `sourceHash`, `quality`, `profile`, `fileSizes`, `formats`, `files`, `cache`, and `job`. `sourceHash` is SHA-256 of the exact code string. `files` includes the STL, source and available engine-specific formats, the mesh preview when present, and `visual` for the fixed-camera PNG. `visual` reports PNG dimensions (720×408), ordered camera IDs (`front`, `back`, `right`, `left`, `top`, `iso`), triangle count and renderer version. The image is a six-tile orthographic diagnostic view, not a photorealistic render. Organic mode has no STEP. Cache hits restore byte-identical artifacts under a new run ID.
 
+`runId` identifies the artifacts for this invocation. `geometryValidation` reports the engine's validity checks. `profile.operations` holds up to 200 recent measured calls, including elapsed time, operation type, source position, part and observed memory. A worker interrupted during a native call can only report its last available checkpoint. `timeBudgetMs` sets a per-build ceiling of 1–300 seconds. The default is 60 seconds with the bundled launcher. Server cache identity excludes this execution budget. A build that reads a local font through `yazi` skips result caching.
+
+`outputMode: "preview"` is optional in CAD mode. It returns the validated CAD mesh and script through `files.preview` and `files.js`. Full builds return production artifacts. Preview and full builds have separate cache entries. While a job remains in local history, resending the same request and `jobId` after completion returns its recorded result or error. Send a new `jobId` for an intentional retry.
+
+`montaj` and `renkliMontaj` return independent STEP assembly bodies, GLB and a `partFiles` object keyed by part ID. Each entry has `url`, `filename`, `bytes`, `triangles` and topology. `renkliMontaj` adds the standards-based 3MF. A plain CAD build retains its original format list. Organic GLB is available through the browser exporter.
+
 ## Error response
 
 The HTTP status remains meaningful. A model error is a JSON object with a stable `errorCode` (worker/model result) or `code` (request/server error), human-readable `error`, optional `detail` stack, source location, and `context` with `jobId`, stage, source hash and parameter path when known.
+
+`diagnostic.schemaVersion` is 1. Use its `code`, `category`, `operation`, `part`, `source`, `parameters`, `stack`, `engineMessage`, `elapsedMs`, `operationElapsedMs`, `memory`, `geometry`, `possibleCauses` and `suggestions` for machine triage. Fields without evidence are null. Categories cover invalid parameters and geometry, Boolean, loft, sweep and export failures, contour self-intersection, disconnected intersection targets, non-manifold output, timeout and identified memory exhaustion.
+
+## Print analysis and comparison
+
+Submit `{ "runId": "...", "previousRunId": "...", "profile": { "name": "Custom", "sizeMm": [220,220,220], "nozzleMm": 0.4, "overhangDegrees": 45 } }`. Only `runId` is required. The defaults match the Flashforge AD5X build envelope and 0.4 mm nozzle. The report includes bounding dimensions, six axis-aligned fit options and slope-based overhang areas. The thickness estimate uses 48 rays on closed meshes below the analysis budget. Comparison reports extent, triangle count and closed-mesh volume changes. `selfIntersection` checks triangle pairs without a shared vertex using a bounded BVH traversal. Contact can also be reported. Exact global self-intersection certification, support toolpaths and print time are outside this endpoint.
+
+`node scripts/kodla3d.mjs analyze <run-id> --previous <other-run-id> --profile printer.json` runs the same check. CLI `build --out` saves the main exports, preview and available part STLs.
 
 ```json
 {

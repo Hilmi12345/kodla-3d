@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "at": "2026-12-09T15:26:43.289Z",
+  "results": [
+    {
+      "example": "benchmark-iris",
+      "status": "passed",
+      "durationMs": 3354,
+      "workerMs": 2452,
+      "peakSampledRssMiB": 341,
+      "solids": 9,
+      "sizeMm": [
+        77.78174613052023,
+        77.78174613052023,
+        12.1000001
+      ],
+      "triangles": 4048,
+      "boundaryEdges": 0,
+      "nonManifoldEdges": 0,
+      "outputHashes": {
+        "stl": "b80f9bc0c73f9d1d207712acf992fe23a9b76fa96cd14fd5d9d3e8d2b9b8c3e5",
+        "step": "fcce9edde454ce2b52a58c925eab750eb23a584558f91823c7413aff11a9dcff",
+        "glb": "ee0a78db932a24fb75daf05c2f43b232116e5e1aa8bd395bca01d9bd49eb69e4"
+      },
+      "sourceHash": "d08e61e2d7e11e6bf2f348188b919bb0510a7a35e4a676daa70dc87d97b8801d",
+      "byteIdenticalCacheReplay": true
+    },
+    {
+      "example": "benchmark-jet-motoru",
+      "status": "passed",
+      "durationMs": 3511,
+      "workerMs": 2649,
+      "peakSampledRssMiB": 311,
+      "solids": 12,
+      "sizeMm": [
+        64,
+        64,
+        49
+      ],
+      "triangles": 6516,
+      "boundaryEdges": 0,
+      "nonManifoldEdges": 0,
+      "outputHashes": {
+        "stl": "4bf0608def0e6fbe0366cd3a159fab43579929bc35ec415ac743cebe90a1cd54",
+        "step": "18e30e06ba4fb5cf3cc61dcb4623fde86b4d5903829d1fbfe4d7d870933cf8fe",
+        "glb": "01a7519d3abe629eac546b7f0e1854f611c081e2bb7c60fa5c6bde2ef273537a"
+      },
+      "sourceHash": "0fe564c54ca24ae47c20cedea863bec238657fb5f24b119b915ba6d382b703ad",
+      "byteIdenticalCacheReplay": true
+    },
+    {
+      "example": "benchmark-kavisli-kule",
+      "status": "passed",
+      "durationMs": 16381,
+      "workerMs": 15641,
+      "peakSampledRssMiB": 615,
+      "solids": 18,
+      "sizeMm": [
+        58.20499441379884,
+        58.20499441379884,
+        179.8000002
+      ],
+      "triangles": 32648,
+      "boundaryEdges": 0,
+      "nonManifoldEdges": 0,
+      "outputHashes": {
+        "stl": "957e60ad9f2f7793f9a50b1dd095e34c546dd956c7cd6923dc5eb490331d531b",
+        "step": "b84995f32538063e92ea4c6fad7de8c61b81f9d6d9695846cf7d6602e7027d5c"
+      },
+      "sourceHash": "7fb7b86a73259930dbe715b8ab83b85bdfb173b0cd9757362ab27c90d4c69986",
+      "byteIdenticalCacheReplay": true
+    },
+    {
+      "example": "benchmark-masa-istasyonu",
+      "status": "passed",
+      "durationMs": 3214,
+      "workerMs": 2013,
+      "peakSampledRssMiB": 293,
+      "solids": 3,
+      "sizeMm": [
+        108,
+        96,
+        48.76770211593213
+      ],
+      "triangles": 116,
+      "boundaryEdges": 0,
+      "nonManifoldEdges": 0,
+      "outputHashes": {
+        "stl": "73c2c294bbdb98369c7356aae99014376611eaa451605d36c9428abee925c02c",
+        "step": "3f4daeefaa7bb3fbfec60fca06136ce99093e4302aec880718f9d4bbd8ea8c1d",
+        "glb": "f180a20bb945d4bf1ca2a57d2202076f73af22ddc6411c47fdc6a6b13f804e03"
+      },
+      "sourceHash": "bab7a4e47032019f49d80828991add4ccc96cb27d5eb5412a5c1a04bc16d0d0e",
+      "byteIdenticalCacheReplay": true
+    },
+    {
+      "example": "benchmark-moduler-sehir",
+      "status": "passed",
+      "durationMs": 4741,
+      "workerMs": 3784,
+      "peakSampledRssMiB": 346,
+      "solids": 9,
+      "sizeMm": [
+        67.00000000000001,
+        67.00000000000001,
+        34.00000000000001
+      ],
+      "triangles": 396,
+      "boundaryEdges": 0,
+      "nonManifoldEdges": 0,
+      "outputHashes": {
+        "stl": "6922f12ccc489c2e3d7f78bf2cacfbea4a5627b661c6862a51788e94bcba4944",
+        "step": "bda0d111b6af45042b1930151b73e9013336c73ed9e5d407977ea577a4ea7262",
+        "3mf": "4da82bbefbe3fe34abec4a799416dca10203f47fd5691c0f62f5b0dd642acace",
+        "glb": "93d63decc5d52c8e37ae806a77d62f0165605d24da0317eed85469a03a60febd"
+      },
+      "sourceHash": "8865199c717fb0147ef32ad73705b53e2aeec2746e2304bb609f8102e82a556a",
+      "byteIdenticalCacheReplay": true
+    },
+    {
+      "example": "benchmark-takvim",
+      "status": "passed",
+      "durationMs": 2450,
+      "workerMs": 1257,
+      "peakSampledRssMiB": 282,
+      "solids": 3,
+      "sizeMm": [
+        66,
+        66,
+        9.6
+      ],
+      "triangles": 1008,
+      "boundaryEdges": 0,
+      "nonManifoldEdges": 0,
+      "outputHashes": {
+        "stl": "528b6b22be370d9476ed89a41dfe1eacdddb335be1bcb4576390eab5053f23b3",
+        "step": "aa8e5b649e7c017f5e2ef7a5155922cf9c39753943fba5ce742c9d28535bced0",
+        "glb": "6d5f74aef7b94f9b48012ebe191340d022ece3168f75f1104bc3f78a50133f10"
+      },
+      "sourceHash": "a0690784c0281074e2d9a0eca9c507c8dfe6fda3559848711058ea30835e9d21",
+      "byteIdenticalCacheReplay": true
+    }
+  ]
+}

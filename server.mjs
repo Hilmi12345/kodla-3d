@@ -10,6 +10,8 @@ import { MODEL_SCHEMA_VERSION, ORGANIC_API_VERSION } from './src/api-schema.js';
 import { compareReference, buildReferenceMask } from './src/reference-compare.js';
 import { contourFromMask } from './src/reference-contour.js';
 import { renderPdfPage } from './src/pdf-reference.js';
+import { buildDiagnostic } from './src/build-diagnostics.js';
+import { analyzePrint, printProfile } from './src/print-analysis.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.KODLA3D_PORT || 8765);
@@ -24,7 +26,7 @@ let activeJob = null;
 const compareCache = new Map();
 const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])) : value;
 const hash = value => createHash('sha256').update(value).digest('hex');
-const fingerprintFiles = ['server.mjs','model-worker.mjs','src/model-api.js','src/organic-api.js','src/api-schema.js','src/mesh-report.js','src/mesh-views.js','src/parameter-schema.js','package-lock.json'];
+const fingerprintFiles = ['server.mjs','model-worker.mjs','src/model-api.js','src/organic-api.js','src/api-schema.js','src/mesh-report.js','src/mesh-views.js','src/parameter-schema.js','src/color-export.js','src/build-diagnostics.js','src/cad-glb.js','src/cad-artwork.js','package-lock.json'];
 const implementationHash = hash((await Promise.all(fingerprintFiles.map(file=>readFile(path.join(ROOT,file)))).then(buffers=>buffers.map(buffer=>buffer.toString('base64')))).join('|'));
 const dependencyVersions = JSON.parse(await readFile(path.join(ROOT,'package.json'),'utf8')).dependencies;
 const rootId = hash(path.resolve(ROOT).toLowerCase()).slice(0,16);
@@ -33,23 +35,34 @@ try { referenceAssetHash = hash(await readFile(path.join(ROOT,'outputs','at-kafa
 function buildCacheKey(body, parameters) {
   // Sonucu etkilemeyen alanlar anahtara girmez: CAD'de SDF kalitesi, organikte CAD ag kalitesi, parametresiz istekte ornek adi
   const mode = body.mode ?? 'cad';
-  return hash(JSON.stringify(stable({ code:body.code, mode, quality:mode === 'organic' ? body.quality ?? 'normal' : null, cadMeshQuality:mode === 'cad' ? body.cadMeshQuality ?? 'normal' : null, example:Object.keys(parameters ?? {}).length ? body.example ?? null : null, parameters, modelSchemaVersion:MODEL_SCHEMA_VERSION, organicApiVersion:ORGANIC_API_VERSION, dependencyVersions, implementationHash, referenceAssetHash })));
+  return hash(JSON.stringify(stable({ code:body.code, mode, outputMode:body.outputMode ?? 'full', quality:mode === 'organic' ? body.quality ?? 'normal' : null, cadMeshQuality:mode === 'cad' ? body.cadMeshQuality ?? 'normal' : null, example:Object.keys(parameters ?? {}).length ? body.example ?? null : null, parameters, modelSchemaVersion:MODEL_SCHEMA_VERSION, organicApiVersion:ORGANIC_API_VERSION, dependencyVersions, implementationHash, referenceAssetHash })));
 }
 function json(res, status, body) { res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}); res.end(JSON.stringify(body)); }
-function publicJob(job) { return { id:job.id, status:job.status, stage:job.stage, elapsedMs:Date.now()-job.startedAt, phasesMs:job.phasesMs || {} }; }
+function publicJob(job) { return { id:job.id, status:job.status, stage:job.stage, elapsedMs:Date.now()-job.startedAt, phasesMs:job.phasesMs || {}, operation:job.progress?.operation ?? null }; }
 function apiError(error, job = null, source = '') {
   const status = error.status || 500;
   const code = status === 408 ? 'WORKER_TIMEOUT' : status === 409 ? (job?.status === 'cancelled' ? 'BUILD_CANCELLED' : 'BUILD_BUSY') : status === 413 ? 'INPUT_TOO_LARGE' : status === 422 ? (Number.isInteger(error.sourceLine) ? 'MODEL_SYNTAX_ERROR' : 'GEOMETRY_BUILD_FAILED') : status === 400 ? 'INVALID_REQUEST' : status === 500 && /motoru durdu|worker/i.test(error.message) ? 'WORKER_CRASHED' : 'SERVER_ERROR';
-  return { error:error.message || String(error), code, detail:error.stack || String(error), sourceLine:error.sourceLine ?? null, sourceColumn:error.sourceColumn ?? null, context:{ jobId:job?.id ?? null, stage:job?.stage ?? null, sourceHash:source ? hash(source) : null, parameterPath:error.parameterPath ?? null, part:error.part ?? null, operation:error.operation ?? null } };
+  const progress = job?.progress;
+  const operation = progress?.operation;
+  const elapsedMs = job ? Date.now() - job.startedAt : null;
+  const diagnostic = buildDiagnostic({
+    error, stage:progress?.stage ?? job?.stage, engine:progress?.engine, elapsedMs,
+    operation:operation ? { ...operation, elapsedMs:Math.max(0, elapsedMs - operation.startedMs) } : null,
+    memory:progress?.memory, geometry:progress?.geometry,
+    workerLog: error.workerLog
+  });
+  return { error:error.message || String(error), code, detail:error.stack || String(error), sourceLine:error.sourceLine ?? diagnostic.source?.line ?? null, sourceColumn:error.sourceColumn ?? diagnostic.source?.column ?? null, context:{ jobId:job?.id ?? null, stage:job?.stage ?? null, sourceHash:source ? hash(source) : null, parameterPath:error.parameterPath ?? null, part:diagnostic.part, operation:diagnostic.operation }, diagnostic };
 }
 function fail(res,status,code,message,extra={}) { return json(res,status,{ error:message, code, ...extra }); }
-function runWorker(folder, mode, quality, cadMeshQuality, job) {
+function runWorker(folder, mode, quality, cadMeshQuality, job, timeBudgetMs, outputMode) {
   return new Promise((resolve, reject) => {
     const log = createWriteStream(path.join(folder, 'worker.log'), { flags:'w' });
     log.on('error',() => {});
     const maxLogBytes = 1024 * 1024;
     let logBytes = 0, logTruncated = false;
+    let logTail = '';
     const appendLog = chunk => {
+      logTail = (logTail + chunk.toString('utf8')).slice(-4000);
       if (logBytes < maxLogBytes) {
         const allowed = chunk.subarray(0,maxLogBytes-logBytes);
         logBytes += allowed.length;
@@ -58,21 +71,25 @@ function runWorker(folder, mode, quality, cadMeshQuality, job) {
       if (logBytes >= maxLogBytes && !logTruncated) { logTruncated = true; log.write('\n[worker log 1 MiB sınırında kesildi]\n'); }
     };
     const progressPath = path.join(folder, 'progress.json');
-    const child = spawn(process.execPath, [path.join(ROOT, 'model-worker.mjs'), folder, mode, quality, job.id, progressPath, cadMeshQuality], { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [path.join(ROOT, 'model-worker.mjs'), folder, mode, quality, job.id, progressPath, cadMeshQuality, outputMode], { cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data',appendLog); child.stderr.on('data',appendLog);
     job.child = child;
     let expired = false, cancelled = false;
-    const progressTimer = setInterval(async () => {
+    const updateProgress = async () => {
       try {
         const progress = JSON.parse(await readFile(progressPath, 'utf8'));
-        if (progress.jobId === job.id) { job.stage = progress.stage; job.phasesMs = progress.phasesMs; }
+        if (progress.jobId === job.id) {
+          job.progress = progress; job.phasesMs = progress.phasesMs;
+          if (job.status === 'running') job.stage = progress.stage;
+        }
       } catch {}
-    }, 120);
+    };
+    const progressTimer = setInterval(updateProgress, 120);
     const timer = setTimeout(() => {
       expired = true;
       job.status = 'timed-out'; job.stage = 'zaman aşımı';
       child.kill('SIGKILL');
-    }, WORKER_TIMEOUT_MS);
+    }, timeBudgetMs);
     job.cancel = () => {
       if (job.status !== 'running') return false;
       cancelled = true; job.status = 'cancelled'; job.stage = 'iptal edildi';
@@ -82,9 +99,14 @@ function runWorker(folder, mode, quality, cadMeshQuality, job) {
     child.on('error', error => { clearTimeout(timer); clearInterval(progressTimer); log.end(); reject(error); });
     child.on('exit', code => {
       clearTimeout(timer); clearInterval(progressTimer); job.child = null; job.cancel = null; log.end();
-      if (expired) reject(Object.assign(new Error('Model 60 saniyede tamamlanamadı.'), {status:408}));
+      if (expired) reject(Object.assign(new Error(`Model ${timeBudgetMs / 1000} saniyede tamamlanamadı.`), {status:408}));
       else if (cancelled) reject(Object.assign(new Error('Üretim kullanıcı tarafından iptal edildi.'), {status:409}));
-      else resolve(code);
+      else if (code !== 0) {
+        updateProgress().finally(() => reject(Object.assign(new Error('Geometri motoru durdu. .runtime/runs içindeki worker.log dosyasına bak.'), {
+          diagnosticCode: /out of memory|allocation failed/i.test(logTail) ? 'OUT_OF_MEMORY' : 'WORKER_CRASHED',
+          workerLog: logTail || null
+        })));
+      } else resolve(code);
     });
   });
 }
@@ -92,6 +114,29 @@ function runWorker(folder, mode, quality, cadMeshQuality, job) {
 async function handler(req, res) {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok:true, service:'Kodla 3D', engine:'OpenCascade WASM', version:'0.1.0', nodeVersion:process.version, rootId, dependencies:dependencyVersions });
+  if (req.method === 'POST' && url.pathname === '/api/analyze') {
+    if (req.headers['content-type']?.split(';')[0] !== 'application/json') return fail(res, 415, 'JSON_REQUIRED', 'JSON gerekli.');
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of req) {
+      bytes += chunk.length;
+      if (bytes > 8192) return fail(res, 413, 'INPUT_TOO_LARGE', 'Analiz isteği en fazla 8 KiB olabilir.');
+      chunks.push(chunk);
+    }
+    let body;
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+    catch { return fail(res, 400, 'INVALID_JSON', 'Geçersiz JSON.'); }
+    const ids = [body?.runId, ...(body?.previousRunId === undefined ? [] : [body.previousRunId])];
+    if (!ids.every(id => typeof id === 'string' && /^[a-f0-9]{32}$/i.test(id))) return fail(res, 400, 'INVALID_RUN_ID', 'Üretim kimliği geçersiz.');
+    const profile = printProfile(body?.profile);
+    let stls;
+    try { stls = await Promise.all(ids.map(id => readFile(path.join(RUNS, id, 'model.stl')))); }
+    catch (error) {
+      if (error.code === 'ENOENT') return fail(res, 404, 'RUN_NOT_FOUND', 'Analiz için üretim STL dosyası bulunamadı.');
+      throw error;
+    }
+    return json(res, 200, { ok: true, runId: ids[0], previousRunId: ids[1] ?? null, ...analyzePrint(stls[0], profile, stls[1]) });
+  }
   if (req.method === 'GET' && url.pathname === '/api/cache/stats') return json(res,200,{ entries:resultCache.size, maxEntries:8, bytes:[...resultCache.values()].reduce((total,entry)=>total+entry.byteSize,0), hits:cacheHits, misses:cacheMisses, implementationHash, referenceAssetHash });
   if (req.method === 'POST' && url.pathname === '/api/compare') {
     const origin=req.headers.origin,allowedOrigins=[`http://127.0.0.1:${PORT}`,`http://localhost:${PORT}`,'http://127.0.0.1:5173'];
@@ -168,20 +213,38 @@ async function handler(req, res) {
     activeJob = job; jobs.set(job.id, job);
     while (jobs.size > 30) jobs.delete(jobs.keys().next().value);
     let body;
+    let requestHash;
+    const finish = (status, payload) => {
+      if (requestHash) job.outcome = { status, payload };
+      return json(res, status, payload);
+    };
     try {
       const chunks = []; let length = 0;
       for await (const chunk of req) { length += chunk.length; if (length > 100000) throw Object.assign(new Error('Kod en fazla 100 KB olabilir.'), {status:413}); chunks.push(chunk); }
       const data = Buffer.concat(chunks).toString('utf8');
       try { body = JSON.parse(data); } catch { return fail(res,400,'INVALID_JSON','Geçersiz JSON.'); }
       if (typeof body?.jobId === 'string' && /^[a-f0-9-]{36}$/i.test(body.jobId)) {
+        requestHash = hash(data);
+        const priorJob = jobs.get(body.jobId);
+        if (priorJob?.requestHash) {
+          if (priorJob.requestHash !== requestHash) return fail(res,409,'JOB_ID_CONFLICT','Bu iş kimliği farklı üretim girdisiyle kullanılmış.');
+          if (priorJob.outcome) return json(res, priorJob.outcome.status, priorJob.outcome.payload);
+        }
         jobs.delete(job.id); job.id = body.jobId; jobs.set(job.id,job);
+        job.requestHash = requestHash;
       }
       if (typeof body?.code !== 'string' || !body.code.trim()) return fail(res,400,'MODEL_CODE_REQUIRED','Model kodu boş olamaz.');
       const mode = body.mode ?? 'cad';
       if (!['cad','organic'].includes(mode)) return fail(res,400,'INVALID_MODE','Mod cad veya organic olmalı.');
+      const outputMode = body.outputMode ?? 'full';
+      if (outputMode !== 'full' && !(mode === 'cad' && outputMode === 'preview')) return fail(res,400,'INVALID_OUTPUT_MODE','Hızlı önizleme CAD modunda kullanılabilir.');
       const quality = body.quality ?? 'normal';
       if (!['taslak','normal','ince'].includes(quality)) return fail(res,400,'INVALID_QUALITY','Kalite taslak, normal veya ince olmalı.');
       const cadMeshQuality = body.cadMeshQuality ?? 'normal';
+      const timeBudgetMs = body.timeBudgetMs ?? WORKER_TIMEOUT_MS;
+      if (body.timeBudgetMs !== undefined && (!Number.isInteger(timeBudgetMs) || timeBudgetMs < 1000 || timeBudgetMs > 300000)) {
+        throw Object.assign(new Error('timeBudgetMs 1000–300000 arasında tam sayı olmalı.'), { status: 400, parameterPath: 'timeBudgetMs' });
+      }
       if (!['taslak','normal','ince'].includes(cadMeshQuality)) return fail(res,400,'INVALID_CAD_MESH_QUALITY','CAD ağ ayarı taslak, normal veya ince olmalı.');
       let parameterValues = {};
       if (body.parameters !== undefined) {
@@ -226,7 +289,7 @@ async function handler(req, res) {
       } else cacheMisses++;
       if (!result) {
         job.stage = 'geometri ve ağ';
-        const code = await runWorker(folder,mode,quality,cadMeshQuality,job);
+        const code = await runWorker(folder,mode,quality,cadMeshQuality,job,timeBudgetMs,outputMode);
         if (code !== 0) throw new Error('Geometri motoru durdu. .runtime/runs içindeki worker.log dosyasına bak.');
         if (job.status === 'cancelled') throw Object.assign(new Error('Üretim iptal edildi.'),{status:409});
         result = JSON.parse(await readFile(path.join(folder,'result.json'),'utf8'));
@@ -234,10 +297,10 @@ async function handler(req, res) {
         if (!result.ok) {
           result.errorCode = Number.isInteger(result.sourceLine) ? 'MODEL_SYNTAX_ERROR' : 'GEOMETRY_BUILD_FAILED';
           result.sourceHash = hash(body.code);
-          result.context = { jobId:job.id, stage:job.stage, sourceHash:result.sourceHash, parameterPath:null, part:null, operation:null };
+          result.context = { jobId:job.id, stage:result.diagnostic?.stage ?? job.stage, sourceHash:result.sourceHash, parameterPath:null, part:result.diagnostic?.part ?? null, operation:result.diagnostic?.operation ?? null };
         }
-        if (result.ok) {
-          const cacheFiles = [...result.formats.map(ext=>`model.${ext}`), ...(result.previewMesh?['preview.bin']:[]), ...(result.visual?['views.png']:[])];
+        if (result.ok && !result.localAssets) {
+          const cacheFiles = [...result.formats.map(ext=>`model.${ext}`), ...(result.previewMesh?['preview.bin']:[]), ...(result.visual?['views.png']:[]), ...Object.values(result.partFiles ?? {}).map(part => part.filename)];
           const byteSize = (await Promise.all(cacheFiles.map(file=>stat(path.join(folder,file))))).reduce((total,file)=>total+file.size,0);
           resultCache.set(cacheKey,{folder,files:cacheFiles,byteSize,result:structuredClone(result)});
           while (resultCache.size > 8) resultCache.delete(resultCache.keys().next().value);
@@ -246,17 +309,18 @@ async function handler(req, res) {
       if (result.ok) {
         result.files = Object.fromEntries(result.formats.map(ext=>[ext,'/api/files/'+id+'/model.'+ext]));
         if (result.previewMesh) result.files.preview = '/api/files/'+id+'/preview.bin';
-          if (result.visual) result.files.visual = '/api/files/'+id+'/views.png';
+        if (result.visual) result.files.visual = '/api/files/'+id+'/views.png';
+        for (const part of Object.values(result.partFiles ?? {})) part.url = '/api/files/'+id+'/'+part.filename;
       }
       job.status = result.ok ? 'completed' : 'failed'; job.stage = result.ok ? 'tamamlandı' : 'hata';
-      return json(res,result.ok?200:422,{...result,job:publicJob(job)});
+      return finish(result.ok?200:422,{...result,runId:id,job:publicJob(job)});
     } catch (error) {
       if (job.status === 'running') { job.status = 'failed'; job.stage = error.status === 408 ? 'zaman aşımı' : 'hata'; }
-      return json(res,error.status||500,apiError(error,job,typeof body?.code==='string'?body.code:''));
+      return finish(error.status||500,apiError(error,job,typeof body?.code==='string'?body.code:''));
     } finally { if (job.status === 'running') { job.status = 'failed'; job.stage = 'istek tamamlanamadı'; } busy = false; if (activeJob === job) activeJob = null; }
   }
   if (req.method !== 'GET') return json(res,404,{error:'Yol bulunamadı.'});
-  const download = /^\/api\/files\/([a-f0-9]{32})\/(model\.(stl|step|js))$/.exec(url.pathname);
+  const download = /^\/api\/files\/([a-f0-9]{32})\/(model\.(?:stl|step|js|3mf|glb)|part-\d+\.stl)$/.exec(url.pathname);
   const preview = /^\/api\/files\/([a-f0-9]{32})\/(preview\.bin)$/.exec(url.pathname);
   const visual = /^\/api\/files\/([a-f0-9]{32})\/(views\.png)$/.exec(url.pathname);
   const runFile = download || preview || visual;
